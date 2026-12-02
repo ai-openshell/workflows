@@ -8,6 +8,10 @@ inputs:
     description: Git pathspec patterns of files to skip, separated by whitespace or newlines.
     required: false
     default: ""
+  base:
+    description: Git revision to compare against. When set, also fail if a checked file's header has lost an SPDX-FileCopyrightText notice it had at this revision.
+    required: false
+    default: ""
 runs:
   using: node24
   main: index.mjs

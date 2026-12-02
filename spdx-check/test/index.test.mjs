@@ -2,11 +2,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { makeRepo, tempDir } from "./repo.mjs";
+import { commit, makeRepo, tempDir, writeFiles } from "./repo.mjs";
 
 const INDEX = fileURLToPath(new URL("../index.mjs", import.meta.url));
 const HEADER = "# SPDX-License-Identifier: Apache-2.0\n";
@@ -161,4 +161,150 @@ test("step summary is appended with failing paths", () => {
   assert.ok(text.includes("a.py"), text);
   assert.ok(text.includes("m/b.py"), text);
   assert.equal(status, 1);
+});
+
+const COPYRIGHT = "SPDX-FileCopyrightText: Copyright (c) 2025 Example Corp";
+const LICENSED = `# ${COPYRIGHT}\n${HEADER}x\n`;
+
+function removed(path, notice = COPYRIGHT) {
+  return `::error file=${path},line=1::Removed ${notice}`;
+}
+
+// Commits `files` as the base, then applies `changes`; null deletes a file.
+function repoWithBase(files, changes) {
+  const cwd = makeRepo(files);
+  const base = commit(cwd);
+  for (const [path, content] of Object.entries(changes)) {
+    if (content === null) rmSync(join(cwd, path));
+    else writeFiles(cwd, { [path]: content });
+  }
+  return { cwd, base };
+}
+
+test("a kept copyright notice passes", () => {
+  const { cwd, base } = repoWithBase(
+    { "a.py": LICENSED },
+    { "a.py": `${LICENSED}y\n` },
+  );
+  const { status, errors, stderr } = run(cwd, {
+    INPUT_INCLUDE: "*.py",
+    INPUT_BASE: base,
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(status, 0, stderr);
+});
+
+test("a removed copyright notice is annotated", () => {
+  const { cwd, base } = repoWithBase(
+    { "a.py": LICENSED },
+    { "a.py": `${HEADER}x\n` },
+  );
+  const { status, errors } = run(cwd, {
+    INPUT_INCLUDE: "*.py",
+    INPUT_BASE: base,
+  });
+  assert.deepEqual(errors, [removed("a.py")]);
+  assert.equal(status, 1);
+});
+
+test("a removed notice passes without a base", () => {
+  const { cwd } = repoWithBase(
+    { "a.py": LICENSED },
+    { "a.py": `${HEADER}x\n` },
+  );
+  const { status, errors, stderr } = run(cwd, { INPUT_INCLUDE: "*.py" });
+  assert.deepEqual(errors, []);
+  assert.equal(status, 0, stderr);
+});
+
+test("a notice may change comment style", () => {
+  const { cwd, base } = repoWithBase(
+    { "a.css": `/* ${COPYRIGHT} */\n/* ${HEADER.slice(2, -1)} */\n` },
+    { "a.css": `/*\n * ${COPYRIGHT}\n * ${HEADER.slice(2)} */\n` },
+  );
+  const { status, errors, stderr } = run(cwd, {
+    INPUT_INCLUDE: "*.css",
+    INPUT_BASE: base,
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(status, 0, stderr);
+});
+
+test("a deleted file is not reported", () => {
+  const { cwd, base } = repoWithBase(
+    { "a.py": LICENSED, "b.py": HEADER },
+    { "a.py": null },
+  );
+  execFileSync("git", ["add", "-A"], { cwd });
+  const { status, errors, stderr } = run(cwd, {
+    INPUT_INCLUDE: "*.py",
+    INPUT_BASE: base,
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(status, 0, stderr);
+});
+
+test("a notice removed from a sidecar is annotated on the sidecar", () => {
+  const { cwd, base } = repoWithBase(
+    { "c.json": "{}\n", "c.json.license": `${COPYRIGHT}\n${HEADER.slice(2)}` },
+    { "c.json.license": HEADER.slice(2) },
+  );
+  const { status, errors } = run(cwd, {
+    INPUT_INCLUDE: "*.json",
+    INPUT_BASE: base,
+  });
+  assert.deepEqual(errors, [removed("c.json.license")]);
+  assert.equal(status, 1);
+});
+
+test("notices below line 10 at the base are not tracked", () => {
+  const body = `${HEADER}${"x\n".repeat(10)}# ${COPYRIGHT}\n`;
+  const { cwd, base } = repoWithBase({ "a.py": body }, { "a.py": HEADER });
+  const { status, errors, stderr } = run(cwd, {
+    INPUT_INCLUDE: "*.py",
+    INPUT_BASE: base,
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(status, 0, stderr);
+});
+
+test("excluded files are not checked for removed notices", () => {
+  const { cwd, base } = repoWithBase(
+    { "vendor/a.py": LICENSED },
+    { "vendor/a.py": "x\n" },
+  );
+  const { status, errors, stderr } = run(cwd, {
+    INPUT_INCLUDE: "*.py",
+    INPUT_EXCLUDE: "vendor/*",
+    INPUT_BASE: base,
+  });
+  assert.deepEqual(errors, []);
+  assert.equal(status, 0, stderr);
+});
+
+test("an unknown base fails the step", () => {
+  const cwd = makeRepo({ "a.py": HEADER });
+  commit(cwd);
+  const { status, errors } = run(cwd, {
+    INPUT_INCLUDE: "*.py",
+    INPUT_BASE: "0".repeat(40),
+  });
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /^::error::Cannot read base 0{40}/);
+  assert.equal(status, 1);
+});
+
+test("summary lists removed notices", () => {
+  const { cwd, base } = repoWithBase(
+    { "a.py": LICENSED },
+    { "a.py": `${HEADER}x\n` },
+  );
+  const summary = join(tempDir(), "summary.md");
+  run(cwd, {
+    INPUT_INCLUDE: "*.py",
+    INPUT_BASE: base,
+    GITHUB_STEP_SUMMARY: summary,
+  });
+  const text = readFileSync(summary, "utf8");
+  assert.ok(text.includes(`\`a.py\`: ${COPYRIGHT}`), text);
 });
