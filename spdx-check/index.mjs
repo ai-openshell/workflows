@@ -2,6 +2,7 @@
 
 import { appendFileSync, closeSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { findRemoved } from "./copyright.mjs";
 import { headerSource, listFiles } from "./files.mjs";
 import { hasHeaderLines, hasSpdxHeader } from "./header.mjs";
 
@@ -34,22 +35,19 @@ function readHead(path) {
   return buf.subarray(0, size);
 }
 
-function findFailures(files, cwd) {
-  return files
-    .map((file) => headerSource(file, cwd))
-    .filter((src) => !hasSpdxHeader(readHead(join(cwd, src))))
-    .sort();
-}
-
-// Escaped so a file name can't break out of the workflow command.
-function annotation(src) {
+// Escaped so a file name or notice can't break out of the workflow command.
+function annotation(src, message) {
   const file = src.replace(/[%\r\n:,]/g, (char) => ESCAPES[char]);
-  return `::error file=${file},line=1::Missing ${LICENSE}`;
+  const text = message.replace(/[%\r\n]/g, (char) => ESCAPES[char]);
+  return `::error file=${file},line=1::${text}`;
 }
 
-function writeSummary(path, result, failures) {
-  const list = failures.map((src) => `- \`${src}\`\n`).join("");
-  appendFileSync(path, `### SPDX check\n\n${result}\n\n${list}`);
+function writeSummary(path, result, failures, removed) {
+  const missing = failures.map((src) => `- \`${src}\`\n`).join("");
+  const lost = removed
+    .map(({ src, notice }) => `- \`${src}\`: ${notice}\n`)
+    .join("");
+  appendFileSync(path, `### SPDX check\n\n${result}\n\n${missing}${lost}`);
 }
 
 function main() {
@@ -57,14 +55,34 @@ function main() {
   // TODO: reject an empty include; git ls-files with no pathspec lists every file.
   const include = patterns(process.env.INPUT_INCLUDE);
   const exclude = patterns(process.env.INPUT_EXCLUDE);
+  const base = process.env.INPUT_BASE?.trim();
   const files = listFiles({ include, exclude, cwd });
-  const failures = findFailures(files, cwd);
-  const result = `Checked ${files.length} files, ${failures.length} missing ${LICENSE}`;
-  failures.forEach((src) => console.log(annotation(src)));
+  const sources = files.map((file) => headerSource(file, cwd));
+  const readHeader = (src) => readHead(join(cwd, src));
+  const failures = sources.filter((src) => !hasSpdxHeader(readHeader(src)));
+  failures.sort();
+  let removed = [];
+  try {
+    if (base) removed = findRemoved(base, sources, cwd, readHeader);
+  } catch (err) {
+    console.log(
+      `::error::${err.message.replace(/[%\r\n]/g, (c) => ESCAPES[c])}`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  let result = `Checked ${files.length} files, ${failures.length} missing ${LICENSE}`;
+  if (base)
+    result += `, ${removed.length} copyright notices removed since ${base}`;
+  failures.forEach((src) => console.log(annotation(src, `Missing ${LICENSE}`)));
+  removed.forEach(({ src, notice }) =>
+    console.log(annotation(src, `Removed ${notice}`)),
+  );
   console.log(result);
   const summary = process.env.GITHUB_STEP_SUMMARY;
-  if (summary) writeSummary(summary, result, failures);
-  if (failures.length > 0) process.exitCode = 1;
+  if (summary) writeSummary(summary, result, failures, removed);
+  if (failures.length > 0 || removed.length > 0) process.exitCode = 1;
 }
 
 main();

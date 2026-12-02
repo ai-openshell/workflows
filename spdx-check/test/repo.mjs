@@ -35,3 +35,15 @@ export function makeRepo(files) {
   execFileSync("git", ["add", "-A"], { cwd: root });
   return root;
 }
+
+// Commits the index with a throwaway identity and returns the commit id.
+export function commit(root) {
+  const identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+  execFileSync("git", [...identity, "commit", "-q", "-m", "base"], {
+    cwd: root,
+  });
+  return execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim();
+}
