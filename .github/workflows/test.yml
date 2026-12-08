@@ -16,6 +16,7 @@ jobs:
         with:
           node-version: 24
       - run: node --test "spdx-check/test/*.test.mjs"
+      - run: node --test "commit-trailers-check/test/*.test.mjs"
 
   lint:
     runs-on: ubuntu-latest
@@ -37,3 +38,15 @@ jobs:
         with:
           include: "*.mjs"
           base: ${{ github.event.pull_request.base.sha }}
+
+  dogfood-commit-trailers:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./commit-trailers-check
+        with:
+          base: ${{ github.event.pull_request.base.sha }}
+          head: ${{ github.event.pull_request.head.sha }}
