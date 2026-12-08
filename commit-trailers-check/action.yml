@@ -1,0 +1,13 @@
+name: Commit trailers check
+description: Fail when a pull request's commits carry AI-agent attribution.
+inputs:
+  base:
+    description: Git revision before the first commit to check, usually the pull request's base commit. Commits in base..head are checked.
+    required: true
+  head:
+    description: Git revision of the last commit to check, usually the pull request's head commit.
+    required: false
+    default: HEAD
+runs:
+  using: node24
+  main: index.mjs
