@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Maintainer Approval
+description: Require a maintainer approval or current-head Gator approval of a maintainer PR with verified maintainer commits.
+
+inputs:
+  maintainers-file:
+    description: Path to the maintainer roster file on the default branch.
+    required: false
+    default: MAINTAINERS.md
+  maintainers-repo:
+    description: Repository hosting the maintainer roster file (owner/repo). Defaults to the caller repository.
+    required: false
+    default: ${{ github.repository }}
+  maintainers-ref:
+    description: Git ref to read the maintainer roster from. Must be a trusted branch, never the PR head.
+    required: false
+    default: main
+  pr-number:
+    description: Pull request number to verify. Defaults to the triggering pull request.
+    required: false
+    default: ${{ github.event.pull_request.number }}
+  event-head-sha:
+    description: Expected PR head SHA from the triggering event. Defaults to the triggering pull request head SHA.
+    required: false
+    default: ${{ github.event.pull_request.head.sha }}
+  token:
+    description: GitHub token with contents:read and pull-requests:read permissions.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Verify maintainer or Gator approval
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GH_REPO: ${{ github.repository }}
+        MAINTAINERS_FILE: ${{ inputs.maintainers-file }}
+        MAINTAINERS_REPO: ${{ inputs.maintainers-repo }}
+        MAINTAINERS_REF: ${{ inputs.maintainers-ref }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        EVENT_HEAD_SHA: ${{ inputs.event-head-sha }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+
+        workdir=$(mktemp -d)
+        trap 'rm -rf "$workdir"' EXIT
+
+        # Read the maintainer roster from the trusted base branch, never the PR
+        # head: reading from the PR ref would let a contributor add themselves
+        # to the list and self-approve.
+        gh api -X GET -H 'Accept: application/vnd.github.raw' \
+          "repos/$MAINTAINERS_REPO/contents/$MAINTAINERS_FILE" \
+          --raw-field "ref=$MAINTAINERS_REF" > "$workdir/MAINTAINERS.md"
+
+        gh api --paginate --slurp "repos/$GH_REPO/pulls/$PR_NUMBER/reviews" \
+          | jq 'add // []' > "$workdir/reviews.json"
+        pr_json=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")
+        pr_author=$(jq -er '.user.login' <<< "$pr_json")
+        head_sha=$(jq -er '.head.sha' <<< "$pr_json")
+        if [[ "$head_sha" != "$EVENT_HEAD_SHA" ]]; then
+          echo "PR head changed while checking approval"
+          exit 1
+        fi
+
+        printf '[]\n' > "$workdir/commit-pages.json"
+        if jq -e --arg head "$head_sha" \
+          'any(.[]; .state == "APPROVED" and .commit_id == $head and .user.type == "Bot")' \
+          "$workdir/reviews.json" >/dev/null; then
+          # GraphQL exposes the signer and can page through the complete PR history.
+          if ! gh api graphql --paginate --slurp \
+            -f owner="${GH_REPO%/*}" -f repo="${GH_REPO#*/}" \
+            -F number="$PR_NUMBER" -f query='
+              query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $number) {
+                    headRefOid
+                    baseRefOid
+                    commits(first: 100, after: $endCursor) {
+                      totalCount
+                      pageInfo { hasNextPage endCursor }
+                      nodes {
+                        commit {
+                          oid
+                          author { user { login } }
+                          committer { user { login databaseId } }
+                          committedViaWeb
+                          signature {
+                            isValid
+                            signer { databaseId }
+                            wasSignedByGitHub
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }' > "$workdir/commit-pages.json"; then
+            echo "Could not verify PR commits for Gator approval"
+            printf '[]\n' > "$workdir/commit-pages.json"
+          fi
+        fi
+
+        OPENSHELL_PR_AUTHOR="$pr_author" \
+          OPENSHELL_PR_HEAD_SHA="$head_sha" \
+          OPENSHELL_PR_COMMIT_PAGES="$workdir/commit-pages.json" \
+          python3 "$ACTION_PATH/check_maintainer_approval.py" \
+          --maintainers "$workdir/MAINTAINERS.md" \
+          --reviews "$workdir/reviews.json"

@@ -17,6 +17,16 @@ jobs:
           node-version: 24
       - run: node --test "spdx-check/test/*.test.mjs"
 
+  python-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install pytest pyyaml
+      - run: pytest maintainer-approval/check_maintainer_approval_test.py
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -35,5 +45,7 @@ jobs:
           fetch-depth: 0
       - uses: ./spdx-check
         with:
-          include: "*.mjs"
+          include: |
+            *.mjs
+            *.py
           base: ${{ github.event.pull_request.base.sha }}
