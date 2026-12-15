@@ -1,0 +1,10 @@
+name: Maintainer approval
+description: Pass when a MAINTAINERS.md maintainer approved the pull request, or Gator approved the current head of a maintainer's pull request with verified maintainer commits.
+inputs:
+  token:
+    description: Token that can read the repository contents and pull requests.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: node24
+  main: index.mjs

@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: node --test "spdx-check/test/*.test.mjs"
+      - run: node --test "spdx-check/test/*.test.mjs" "maintainer-approval/test/*.test.mjs"
 
   lint:
     runs-on: ubuntu-latest
