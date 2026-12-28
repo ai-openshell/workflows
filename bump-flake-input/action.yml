@@ -1,0 +1,74 @@
+name: Bump flake input
+description: Update a tagged ai-openshell flake input and open a signed-off pull request.
+inputs:
+  input:
+    description: Flake input and upstream repository name.
+    required: true
+  tag:
+    description: Release tag or latest including prereleases.
+    default: latest
+  app-slug:
+    description: GitHub App slug for the signed-off commit.
+    required: true
+  token:
+    description: GitHub App token with contents and pull requests write access.
+    required: true
+outputs:
+  changed:
+    description: Whether the update ran.
+    value: ${{ steps.update.outputs.changed }}
+  tag:
+    description: Selected release tag.
+    value: ${{ steps.update.outputs.tag }}
+  rev:
+    description: Selected commit SHA.
+    value: ${{ steps.update.outputs.rev }}
+  pr:
+    description: URL of the newly opened pull request, empty otherwise.
+    value: ${{ steps.open.outputs.pull-request-operation == 'created' && steps.open.outputs.pull-request-url || '' }}
+runs:
+  using: composite
+  steps:
+    - name: Update the flake input and derived files
+      id: update
+      shell: bash
+      env:
+        FLAKE_INPUT: ${{ inputs.input }}
+        REQUESTED_TAG: ${{ inputs.tag }}
+        GH_TOKEN: ${{ github.token }}
+      run: node "$GITHUB_ACTION_PATH/index.mjs"
+
+    - name: Check existing proposals and resolve the bot identity
+      id: prepare
+      if: steps.update.outputs.changed == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        BOT: ${{ inputs.app-slug }}[bot]
+        BRANCH: ${{ inputs.input }}-pin/${{ steps.update.outputs.tag }}
+        STATE: ${{ github.event_name == 'schedule' && 'all' || 'open' }}
+      run: |
+        head="$GITHUB_REPOSITORY_OWNER:$BRANCH"
+        existing=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$head&state=$STATE" --jq '.[0].html_url // empty')
+        if [[ -n "$existing" ]]; then
+          echo "Already proposed in $existing"
+          exit 0
+        fi
+
+        id=$(gh api "users/$BOT" --jq .id)
+        echo "identity=$BOT <$id+$BOT@users.noreply.github.com>" >> "$GITHUB_OUTPUT"
+
+    - name: Commit changes and open the bump PR
+      id: open
+      if: steps.prepare.outputs.identity != ''
+      uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+      with:
+        token: ${{ inputs.token }}
+        author: ${{ steps.prepare.outputs.identity }}
+        committer: ${{ steps.prepare.outputs.identity }}
+        signoff: true
+        branch: ${{ inputs.input }}-pin/${{ steps.update.outputs.tag }}
+        base: main
+        commit-message: "build(deps): bump ${{ inputs.input }} to ${{ steps.update.outputs.tag }}"
+        title: "build(deps): bump ${{ inputs.input }} to ${{ steps.update.outputs.tag }}"
+        body: "Update [${{ inputs.input }} ${{ steps.update.outputs.tag }}](${{ github.server_url }}/ai-openshell/${{ inputs.input }}/commit/${{ steps.update.outputs.rev }})."
